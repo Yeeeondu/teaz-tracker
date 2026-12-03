@@ -26,43 +26,70 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;",
 const norm = s => (s || "").normalize("NFC").trim().replace(/\s+/g, " ");
 
 // ───────── 데이터 ─────────
-// 집계 기준: 매일 사이트에 공개된 전체 캐릭터의 합계
-// 순증: 직전 수집과의 차이를 24시간 기준으로 환산(수집 시각이 밀려도 같은 잣대로 비교) — 탑툰챗과 같은 방식
-const MIN_GAP_H = 6; // 이보다 짧은 간격은 환산 오차가 커서 순증을 표시하지 않음
-function gain24(days, i, get) {
-  const v = get(days[i]);
-  if (v == null) return null;
-  for (let j = i - 1; j >= 0; j--) {
-    const p = get(days[j]);
-    if (p == null) continue;
-    const hours = (days[i].t - days[j].t) / 3.6e6;
-    if (!(hours >= MIN_GAP_H)) return { v: null, raw: v - p, hours, from: days[j].date };
-    return { v: Math.round((v - p) * 24 / hours), raw: v - p, hours, from: days[j].date };
+// 집계 기준(탑툰챗과 같은 방식)
+// - 누적: 지금까지 공개됐던 전체 캐릭터의 합계. 사이트에서 내려간 캐릭터는 마지막 값으로 누적에 남김
+// - 순증: 직전 수집과 이번 수집에 모두 있는 캐릭터의 증가분만 더함(새로 들어온 캐릭터의 기존 숫자는 순증에 넣지 않음)
+// - 캐릭터 카운터가 줄어든 경우(운영사 조정·대화 삭제 등)는 이용 감소가 아니므로 그 캐릭터의 그날 순증을 0으로 처리
+// - 직전 수집과 6시간 미만이면 그보다 앞선 수집과 비교하고, 24시간 기준으로 환산
+const MIN_GAP_H = 6;
+const hoursBetween = (days, i, j) => (days[i].t - days[j].t) / 3.6e6;
+function baseIdx(days, i) {
+  let j = i - 1;
+  while (j > 0 && hoursBetween(days, i, j) < MIN_GAP_H) j--;
+  return j;
+}
+// 캐릭터별 증가분: { id: { d: 증가(조정이면 0), drop: 줄어든 양(없으면 0) } } — 두 수집 모두에 있는 캐릭터만
+function itemDeltas(days, i, j) {
+  const a = days[j].items, out = {};
+  for (const [id, v] of Object.entries(days[i].items)) {
+    if (!a[id]) continue;
+    const x = v[2] - a[id][2];
+    out[id] = x >= 0 ? { d: x, drop: 0 } : { d: 0, drop: x };
   }
-  return null;
+  return out;
+}
+// 순증(24시간 환산). filter(id, item)로 원작별 등 일부만 합산
+function gainAt(days, i, filter = () => true) {
+  if (i <= 0) return null;
+  const j = baseIdx(days, i), hours = hoursBetween(days, i, j);
+  const del = itemDeltas(days, i, j);
+  let raw = 0;
+  const drops = [];
+  for (const [id, x] of Object.entries(del)) {
+    if (!filter(id, days[i].items[id])) continue;
+    raw += x.d;
+    if (x.drop) drops.push({ name: days[i].items[id][0], drop: x.drop });
+  }
+  const res = { raw, hours, from: days[j].date, drops, j };
+  res.v = hours >= MIN_GAP_H ? Math.round(raw * 24 / hours) : null;
+  return res;
 }
 const hrs = h => (h >= 47.5 ? `${(h / 24).toFixed(1)}일` : `${Math.round(h)}시간`);
 
 function prepare(raw) {
-  const days = (raw.days || []).map(d => {
+  const last = {}; // 캐릭터별 마지막으로 본 값 — 내려간 캐릭터는 이 값으로 누적에 남음
+  const days = (raw.days || []).map(d => ({ ...d, t: Date.parse(d.captured_at) })).sort((a, b) => a.t - b.t).map(d => {
     const ids = Object.keys(d.items);
-    let msg = 0;
     const works = {};
     for (const id of ids) {
-      const [, work, m] = d.items[id];
-      msg += m;
-      const w = norm(work) || "(원작 없음)";
-      works[w] = (works[w] || 0) + m;
+      const w = norm(d.items[id][1]) || "(원작 없음)";
+      works[w] = (works[w] || 0) + d.items[id][2];
+      last[id] = d.items[id];
+    }
+    let msg = 0;
+    const worksAll = {}; // 원작별 누적(내려간 캐릭터 포함)
+    for (const v of Object.values(last)) {
+      msg += v[2];
+      const w = norm(v[1]) || "(원작 없음)";
+      worksAll[w] = (worksAll[w] || 0) + v[2];
     }
     const nWorks = Object.keys(works).filter(w => w !== "(원작 없음)").length;
-    return { ...d, t: Date.parse(d.captured_at), msg, works, chars: ids.length, nWorks };
-  }).sort((a, b) => a.t - b.t);
-  days.forEach((d, i) => {
-    d.gMsg = gain24(days, i, x => x.msg);
+    return { ...d, msg, works, worksAll, chars: ids.length, nWorks };
   });
+  days.forEach((d, i) => { d.gMsg = gainAt(days, i); });
   // 원작은 최근 누적이 큰 순서로 고정 색 배정
-  const last = days.at(-1);
-  const works = last ? Object.keys(last.works).sort((a, b) => last.works[b] - last.works[a]) : [];
+  const lastDay = days.at(-1);
+  const works = lastDay ? Object.keys(lastDay.worksAll).sort((a, b) => lastDay.worksAll[b] - lastDay.worksAll[a]) : [];
   const firstOwn = days.find(d => d.origin === "own")?.date || null;
   return { source: raw.source, days, works, firstOwn };
 }
@@ -155,7 +182,8 @@ function attachHover(el, f, days, pad, html) {
 const srcLabel = d => (d.origin === "own" ? "직접 수집" : "원본 사이트 기록");
 const gainRow = g => g
   ? `<div class="row"><span>순증(24h 환산)</span><span>${g.v == null ? "—" : signed(g.v)}</span></div>` +
-    `<div class="row sub"><span>실제 증가 · ${hrs(g.hours)}</span><span>${signed(g.raw)}</span></div>`
+    `<div class="row sub"><span>실제 증가 · ${hrs(g.hours)}</span><span>${signed(g.raw)}</span></div>` +
+    (g.drops.length ? `<div class="row sub"><span>카운터 감소(순증 0 처리)</span><span>${g.drops.map(x => `${esc(x.name)} ${signed(x.drop)}`).join(", ")}</span></div>` : "")
   : "";
 
 // 메시지: 그날 순증 막대(24시간 기준 환산)만. 누적값은 패널 오른쪽 위 숫자로 표시
@@ -280,8 +308,8 @@ function drawCounts() {
 // 원작별 여러 선
 function workValue(days, i, w, mode) {
   const d = days[i];
-  if (mode === "abs") return d.works[w] ?? null;
-  const g = gain24(days, i, x => x.works[w] ?? null);
+  if (mode === "abs") return d.worksAll[w] ?? null;
+  const g = gainAt(days, i, (id, it) => (norm(it[1]) || "(원작 없음)") === w);
   if (mode === "gain") return g ? g.v : null;
   const tot = d.gMsg?.v;
   return g && tot > 0 ? (g.v / tot) * 100 : null;
@@ -365,16 +393,18 @@ function currentRows() {
   const rows = [];
   if (i >= 0) {
     const d = days[i];
-    const prevIdx = i - 1, p = prevIdx >= 0 ? days[prevIdx] : null;
-    const hours = p ? (d.t - p.t) / 3.6e6 : null;
-    const k = hours ? 24 / hours : null;
+    const j = i > 0 ? baseIdx(days, i) : -1, p = j >= 0 ? days[j] : null;
+    const hours = p ? hoursBetween(days, i, j) : null;
+    const k = hours >= MIN_GAP_H ? 24 / hours : null;
+    const del = p ? itemDeltas(days, i, j) : {};
     const totalGain = d.gMsg?.v;
     for (const [id, [name, work, m, , pub]] of Object.entries(d.items)) {
-      const q = p?.items[id];
-      const gm = q && k && hours >= MIN_GAP_H ? Math.round((m - q[2]) * k) : null;
+      const x = del[id];
+      const gm = x && k ? Math.round(x.d * k) : null;
       rows.push({
         name, work: norm(work), url: `https://myteaz.io/ko/chat/c/${encodeURIComponent(pub || id)}`,
-        msg: m, gmsg: gm, share: gm != null && totalGain > 0 ? (gm / totalGain) * 100 : null, isNew: !q && !!p,
+        msg: m, gmsg: gm, share: gm != null && totalGain > 0 ? (gm / totalGain) * 100 : null, isNew: !x && !!p,
+        drop: x?.drop || 0,
       });
     }
   }
@@ -399,7 +429,7 @@ function currentRows() {
     if (y == null) return -1;
     return (typeof x === "string" ? x.localeCompare(y, "ko") : x - y) * sort.dir;
   });
-  return { rows, list, shown, sort, day: days[i], prev: i > 0 ? days[i - 1] : null };
+  return { rows, list, shown, sort, day: days[i], prev: i > 0 ? days[baseIdx(days, i)] : null };
 }
 
 const COLS = () => [
@@ -421,14 +451,14 @@ function renderTable() {
   const total = list.length ? `<tr class="total"><td></td><td class="l">합계</td><td class="l">${state.group === "work" ? `원작 ${list.length}개` : `캐릭터 ${list.length}명`}</td>` +
     `<td>${fmt(sum("msg"))}</td><td>${signed(sum("gmsg"))}</td><td></td></tr>` : "";
   $("#table tbody").innerHTML = total + (shown.map((r, i) => `<tr><td>${i + 1}</td>` +
-    `<td class="l name">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.name)}</a>` : esc(r.name)}${r.isNew ? ' <span class="badge">신규</span>' : ""}</td>` +
+    `<td class="l name">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.name)}</a>` : esc(r.name)}${r.isNew ? ' <span class="badge">신규</span>' : ""}${r.drop ? ` <span class="badge" title="카운터가 ${fmt(-r.drop)} 줄어 순증 0으로 처리">조정 ${signed(r.drop)}</span>` : ""}</td>` +
     `<td class="l work">${esc(r.work || "—")}</td>` +
     `<td>${fmt(r.msg)}</td><td class="${cls(r.gmsg)}">${signed(r.gmsg)}</td>` +
     `<td>${r.share != null ? `<span class="bar-cell" style="width:${Math.max(2, (r.share / maxShare) * 60)}px"></span>` : ""}${pct(r.share)}</td></tr>`).join("")
     || `<tr><td colspan="6" class="l zero">표시할 항목이 없습니다</td></tr>`);
   $("#table-sub").textContent = day
     ? `${kst(day.captured_at)} 수집 · ${srcLabel(day)}` +
-      (prev ? ` · 순증은 직전 수집(${prev.date}, ${hrs((day.t - prev.t) / 3.6e6)} 간격) 대비를 24시간 기준으로 환산` : "") +
+      (prev ? ` · 순증은 직전 수집(${prev.date}, ${hrs((day.t - prev.t) / 3.6e6)} 간격) 대비를 24시간 기준으로 환산 · 카운터가 줄어든 캐릭터는 순증 0` : "") +
       " · 제목을 누르면 정렬"
     : "";
 }
