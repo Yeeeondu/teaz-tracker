@@ -153,3 +153,10 @@ tr.total td { font-weight: 700; background: var(--bg); position: sticky; top: 37
 .stat .d.down { color: var(--down); }
 .stat .d.flat { color: var(--muted); }
 .controls { margin-top: 20px; }
+
+/* 월별 집계 */
+.month-panel { margin-top: 12px; }
+.month-panel .table-scroll { max-height: none; }
+#month-table td.partial, #month-table td .partial { color: var(--muted); font-size: 11px; }
+#month-table .mbar { display: inline-block; height: 6px; border-radius: 3px; background: var(--s1); vertical-align: middle; margin-right: 8px; }
+#month-table .mbar.import { opacity: .55; }
