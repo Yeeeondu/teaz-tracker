@@ -387,6 +387,68 @@ function renderStats() {
   $("#stat-count").innerHTML = stat("캐릭터", fmt(last.chars), dc, cc) + stat("원작", fmt(last.nWorks), dw, cw, workNames.join(" · "));
 }
 
+// ───────── 월별 집계 ─────────
+// 순증은 매일 보는 막대와 같은 기준: 연속한 두 수집에 모두 있는 캐릭터의 증가분만, 카운터가 줄어든 캐릭터는 0.
+// 연속한 수집끼리 이어서 더하므로 겹치거나 빠지는 구간이 없음. 날짜는 수집일 기준으로 그 달에 넣음.
+function monthly(days) {
+  const months = new Map();
+  days.forEach((d, i) => {
+    const key = d.date.slice(0, 7);
+    let m = months.get(key);
+    if (!m) { m = { key, first: d, raw: 0, hours: 0, byWork: {}, origins: new Set(), n: 0, drops: 0 }; months.set(key, m); }
+    m.last = d; m.n++; m.origins.add(d.origin);
+    if (i === 0) return;
+    const hours = hoursBetween(days, i, i - 1);
+    for (const [id, x] of Object.entries(itemDeltas(days, i, i - 1))) {
+      m.raw += x.d;
+      if (x.drop) m.drops += x.drop;
+      const w = norm(d.items[id][1]) || "(원작 없음)";
+      m.byWork[w] = (m.byWork[w] || 0) + x.d;
+    }
+    m.hours += hours;
+  });
+  const firstSeen = {};
+  for (const d of days) for (const id of Object.keys(d.items)) if (!(id in firstSeen)) firstSeen[id] = d.date.slice(0, 7);
+  const list = [...months.values()];
+  list.forEach((m, k) => {
+    m.avg = m.hours > 0 ? m.raw * 24 / m.hours : null;
+    const prev = list[k - 1];
+    m.vsPrev = prev?.avg ? (m.avg / prev.avg - 1) * 100 : null;
+    // 그 달에 처음 보인 캐릭터 수(첫 달은 비교 기준이 없어 표시하지 않음)
+    m.newChars = k === 0 ? null : Object.values(firstSeen).filter(f => f === m.key).length;
+    const top = Object.entries(m.byWork).sort((a, b) => b[1] - a[1])[0];
+    m.top = top && m.raw > 0 ? { w: top[0], share: top[1] / m.raw * 100 } : null;
+    const [y, mo] = m.key.split("-").map(Number);
+    const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+    m.label = `${y}년 ${mo}월`;
+    m.partial = m.key === kstToday().slice(0, 7) ? `진행 중 · ${+m.last.date.slice(8)}일까지`
+      : +m.first.date.slice(8) > 1 && k === 0 ? `${+m.first.date.slice(8)}일부터` : "";
+    m.imported = m.origins.has("import") && !m.origins.has("own") ? "원본 사이트 기록" : m.origins.has("import") ? "일부 원본 사이트 기록" : "";
+    m.daysInMonth = daysInMonth;
+  });
+  return list;
+}
+
+function renderMonthly() {
+  const list = monthly(state.d.days).reverse();
+  $("#month-table thead").innerHTML = "<tr>" + ["월", "월말 누적", "월간 순증", "일평균 순증", "전월 대비", "캐릭터 · 원작(월말)", "신규 캐릭터", "순증 1위 원작"]
+    .map((h, i) => `<th class="${i === 0 || i === 7 ? "l" : ""}">${h}</th>`).join("") + "</tr>";
+  const maxAvg = Math.max(1, ...list.map(m => m.avg || 0));
+  $("#month-table tbody").innerHTML = list.map(m => {
+    const note = [m.partial, m.imported].filter(Boolean).join(" · ");
+    const vs = m.vsPrev == null ? "—" : `<span class="${m.vsPrev >= 0 ? "up" : "down"}">${m.vsPrev >= 0 ? "+" : ""}${m.vsPrev.toFixed(0)}%</span>`;
+    return `<tr><td class="l"><b>${m.label}</b>${note ? `<br><span class="partial">${note}</span>` : ""}</td>` +
+      `<td>${fmt(m.last.msg)}</td>` +
+      `<td>${signed(m.raw)}</td>` +
+      `<td><span class="mbar ${m.imported && !m.origins.has("own") ? "import" : ""}" style="width:${Math.max(2, (m.avg || 0) / maxAvg * 80)}px"></span>${signed(m.avg)}</td>` +
+      `<td>${vs}</td>` +
+      `<td>${m.last.chars} · ${m.last.nWorks}</td>` +
+      `<td>${m.newChars == null ? "—" : m.newChars ? `+${m.newChars}` : "0"}</td>` +
+      `<td class="l">${m.top ? `${esc(m.top.w)} <span class="partial">${m.top.share.toFixed(0)}%</span>` : "—"}</td></tr>`;
+  }).join("");
+  $("#month-sub").textContent = "월간 순증 = 그 달 수집일에 잡힌 순증의 합(실제 증가, 카운터가 줄어든 캐릭터는 0) · 일평균은 24시간 기준으로 환산해 달마다 수집일 수가 달라도 비교 가능 · 전월 대비는 일평균 기준";
+}
+
 // ───────── 표 ─────────
 function currentRows() {
   const days = state.d.days, i = days.findIndex(x => x.date === state.date);
@@ -484,7 +546,7 @@ function renderCharts() {
   drawWorks();
 }
 
-function render() { renderUpdated(); renderStats(); renderCharts(); renderDates(); renderTable(); }
+function render() { renderUpdated(); renderStats(); renderCharts(); renderMonthly(); renderDates(); renderTable(); }
 
 // ───────── 이벤트 ─────────
 function seg(id, fn) {
