@@ -416,8 +416,8 @@ function monthly(days) {
     m.vsPrev = prev?.avg ? (m.avg / prev.avg - 1) * 100 : null;
     // 그 달에 처음 보인 캐릭터 수(첫 달은 비교 기준이 없어 표시하지 않음)
     m.newChars = k === 0 ? null : Object.values(firstSeen).filter(f => f === m.key).length;
-    const top = Object.entries(m.byWork).sort((a, b) => b[1] - a[1])[0];
-    m.top = top && m.raw > 0 ? { w: top[0], share: top[1] / m.raw * 100 } : null;
+    m.top = m.raw > 0 ? Object.entries(m.byWork).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3)
+      .map(([w, v]) => ({ w, share: v / m.raw * 100 })) : [];
     const [y, mo] = m.key.split("-").map(Number);
     const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
     m.label = `${y}년 ${mo}월`;
@@ -431,7 +431,7 @@ function monthly(days) {
 
 function renderMonthly() {
   const list = monthly(state.d.days).reverse();
-  $("#month-table thead").innerHTML = "<tr>" + ["월", "월말 누적", "월간 순증", "일평균 순증", "전월 대비", "캐릭터 · 원작(월말)", "신규 캐릭터", "순증 1위 원작"]
+  $("#month-table thead").innerHTML = "<tr>" + ["월", "월말 누적", "월간 순증", "일평균 순증", "전월 대비", "캐릭터 · 원작(월말)", "신규 캐릭터", "순증 1~3위 원작(비중)"]
     .map((h, i) => `<th class="${i === 0 || i === 7 ? "l" : ""}">${h}</th>`).join("") + "</tr>";
   const maxAvg = Math.max(1, ...list.map(m => m.avg || 0));
   $("#month-table tbody").innerHTML = list.map(m => {
@@ -444,7 +444,7 @@ function renderMonthly() {
       `<td>${vs}</td>` +
       `<td>${m.last.chars} · ${m.last.nWorks}</td>` +
       `<td>${m.newChars == null ? "—" : m.newChars ? `+${m.newChars}` : "0"}</td>` +
-      `<td class="l">${m.top ? `${esc(m.top.w)} <span class="partial">${m.top.share.toFixed(0)}%</span>` : "—"}</td></tr>`;
+      `<td class="l top3">${m.top.length ? m.top.map((t, r) => `<div><span class="rk">${r + 1}</span>${esc(t.w)} <b>${t.share.toFixed(0)}%</b></div>`).join("") : "—"}</td></tr>`;
   }).join("");
   $("#month-sub").textContent = "월간 순증 = 그 달 수집일에 잡힌 순증의 합(실제 증가, 카운터가 줄어든 캐릭터는 0) · 일평균은 24시간 기준으로 환산해 달마다 수집일 수가 달라도 비교 가능 · 전월 대비는 일평균 기준";
 }
