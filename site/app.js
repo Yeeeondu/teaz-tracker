@@ -387,66 +387,70 @@ function renderStats() {
   $("#stat-count").innerHTML = stat("캐릭터", fmt(last.chars), dc, cc) + stat("원작", fmt(last.nWorks), dw, cw, workNames.join(" · "));
 }
 
-// ───────── 월별 집계 ─────────
+// ───────── 주별 집계 ─────────
 // 순증은 매일 보는 막대와 같은 기준: 연속한 두 수집에 모두 있는 캐릭터의 증가분만, 카운터가 줄어든 캐릭터는 0.
-// 연속한 수집끼리 이어서 더하므로 겹치거나 빠지는 구간이 없음. 날짜는 수집일 기준으로 그 달에 넣음.
-function monthly(days) {
-  const months = new Map();
+// 연속한 수집끼리 이어서 더하므로 겹치거나 빠지는 구간이 없음. 날짜는 수집일 기준으로 그 주에 넣음.
+// 한 주는 월요일~일요일. 'n월 m째주'는 그 주의 목요일이 속한 달 기준(달력 관례)
+const ORD = ["첫째", "둘째", "셋째", "넷째", "다섯째"];
+function weekInfo(date) {
+  const t = Date.parse(date + "T00:00:00Z"), dow = (new Date(t).getUTCDay() + 6) % 7; // 월=0
+  const mon = new Date(t - dow * 864e5), thu = new Date(mon.getTime() + 3 * 864e5), sun = new Date(mon.getTime() + 6 * 864e5);
+  const iso = x => x.toISOString().slice(0, 10);
+  const m = thu.getUTCMonth() + 1, n = Math.ceil(thu.getUTCDate() / 7);
+  return { key: iso(mon), mon: iso(mon), sun: iso(sun), label: `${m}월 ${ORD[n - 1]}주`, year: thu.getUTCFullYear() };
+}
+
+function weekly(days) {
+  const weeks = new Map();
   days.forEach((d, i) => {
-    const key = d.date.slice(0, 7);
-    let m = months.get(key);
-    if (!m) { m = { key, first: d, raw: 0, hours: 0, byWork: {}, origins: new Set(), n: 0, drops: 0 }; months.set(key, m); }
-    m.last = d; m.n++; m.origins.add(d.origin);
+    const wi = weekInfo(d.date);
+    let w = weeks.get(wi.key);
+    if (!w) { w = { ...wi, first: d, raw: 0, hours: 0, byWork: {}, origins: new Set(), n: 0 }; weeks.set(wi.key, w); }
+    w.last = d; w.n++; w.origins.add(d.origin);
     if (i === 0) return;
-    const hours = hoursBetween(days, i, i - 1);
     for (const [id, x] of Object.entries(itemDeltas(days, i, i - 1))) {
-      m.raw += x.d;
-      if (x.drop) m.drops += x.drop;
-      const w = norm(d.items[id][1]) || "(원작 없음)";
-      m.byWork[w] = (m.byWork[w] || 0) + x.d;
+      w.raw += x.d;
+      const k = norm(d.items[id][1]) || "(원작 없음)";
+      w.byWork[k] = (w.byWork[k] || 0) + x.d;
     }
-    m.hours += hours;
+    w.hours += hoursBetween(days, i, i - 1);
   });
   const firstSeen = {};
-  for (const d of days) for (const id of Object.keys(d.items)) if (!(id in firstSeen)) firstSeen[id] = d.date.slice(0, 7);
-  const list = [...months.values()];
-  list.forEach((m, k) => {
-    m.avg = m.hours > 0 ? m.raw * 24 / m.hours : null;
+  for (const d of days) for (const id of Object.keys(d.items)) if (!(id in firstSeen)) firstSeen[id] = weekInfo(d.date).key;
+  const list = [...weeks.values()];
+  const today = kstToday();
+  list.forEach((w, k) => {
+    w.avg = w.hours > 0 ? w.raw * 24 / w.hours : null;
     const prev = list[k - 1];
-    m.vsPrev = prev?.avg ? (m.avg / prev.avg - 1) * 100 : null;
-    // 그 달에 처음 보인 캐릭터 수(첫 달은 비교 기준이 없어 표시하지 않음)
-    m.newChars = k === 0 ? null : Object.values(firstSeen).filter(f => f === m.key).length;
-    m.top = m.raw > 0 ? Object.entries(m.byWork).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3)
-      .map(([w, v]) => ({ w, share: v / m.raw * 100 })) : [];
-    const [y, mo] = m.key.split("-").map(Number);
-    const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
-    m.label = `${y}년 ${mo}월`;
-    m.partial = m.key === kstToday().slice(0, 7) ? `진행 중 · ${+m.last.date.slice(8)}일까지`
-      : +m.first.date.slice(8) > 1 && k === 0 ? `${+m.first.date.slice(8)}일부터` : "";
-    m.imported = m.origins.has("import") && !m.origins.has("own") ? "원본 사이트 기록" : m.origins.has("import") ? "일부 원본 사이트 기록" : "";
-    m.daysInMonth = daysInMonth;
+    w.vsPrev = prev?.avg && w.avg != null ? (w.avg / prev.avg - 1) * 100 : null;
+    w.newChars = k === 0 ? null : Object.values(firstSeen).filter(f => f === w.key).length;
+    w.top = w.raw > 0 ? Object.entries(w.byWork).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3)
+      .map(([n, v]) => ({ w: n, share: v / w.raw * 100 })) : [];
+    w.range = `${md(w.mon)}~${md(w.sun)}`;
+    w.partial = today <= w.sun && today >= w.mon ? `진행 중 · ${md(w.last.date)}까지` : k === 0 && w.first.date > w.mon ? `${md(w.first.date)}부터` : "";
+    w.imported = w.origins.has("import") && !w.origins.has("own") ? "원본 사이트 기록" : w.origins.has("import") ? "일부 원본 사이트 기록" : "";
   });
   return list;
 }
 
-function renderMonthly() {
-  const list = monthly(state.d.days).reverse();
-  $("#month-table thead").innerHTML = "<tr>" + ["월", "월말 누적", "월간 순증", "일평균 순증", "전월 대비", "캐릭터 · 원작(월말)", "신규 캐릭터", "순증 1~3위 원작(비중)"]
+function renderWeekly() {
+  const list = weekly(state.d.days).reverse();
+  $("#month-table thead").innerHTML = "<tr>" + ["주", "주말 누적", "주간 순증", "일평균 순증", "전주 대비", "캐릭터 · 원작(주말)", "신규 캐릭터", "순증 1~3위 원작(비중)"]
     .map((h, i) => `<th class="${i === 0 || i === 7 ? "l" : ""}">${h}</th>`).join("") + "</tr>";
-  const maxAvg = Math.max(1, ...list.map(m => m.avg || 0));
-  $("#month-table tbody").innerHTML = list.map(m => {
-    const note = [m.partial, m.imported].filter(Boolean).join(" · ");
-    const vs = m.vsPrev == null ? "—" : `<span class="${m.vsPrev >= 0 ? "up" : "down"}">${m.vsPrev >= 0 ? "+" : ""}${m.vsPrev.toFixed(0)}%</span>`;
-    return `<tr><td class="l"><b>${m.label}</b>${note ? `<br><span class="partial">${note}</span>` : ""}</td>` +
-      `<td>${fmt(m.last.msg)}</td>` +
-      `<td>${signed(m.raw)}</td>` +
-      `<td><span class="mbar ${m.imported && !m.origins.has("own") ? "import" : ""}" style="width:${Math.max(2, (m.avg || 0) / maxAvg * 80)}px"></span>${signed(m.avg)}</td>` +
+  const maxAvg = Math.max(1, ...list.map(w => w.avg || 0));
+  $("#month-table tbody").innerHTML = list.map(w => {
+    const note = [w.range, w.partial, w.imported].filter(Boolean).join(" · ");
+    const vs = w.vsPrev == null ? "—" : `<span class="${w.vsPrev >= 0 ? "up" : "down"}">${w.vsPrev >= 0 ? "+" : ""}${w.vsPrev.toFixed(0)}%</span>`;
+    return `<tr><td class="l"><b>${w.label}</b><br><span class="partial">${note}</span></td>` +
+      `<td>${fmt(w.last.msg)}</td>` +
+      `<td>${signed(w.raw)}</td>` +
+      `<td><span class="mbar ${w.imported && !w.origins.has("own") ? "import" : ""}" style="width:${Math.max(2, (w.avg || 0) / maxAvg * 80)}px"></span>${signed(w.avg)}</td>` +
       `<td>${vs}</td>` +
-      `<td>${m.last.chars} · ${m.last.nWorks}</td>` +
-      `<td>${m.newChars == null ? "—" : m.newChars ? `+${m.newChars}` : "0"}</td>` +
-      `<td class="l top3">${m.top.length ? m.top.map((t, r) => `<div><span class="rk">${r + 1}</span>${esc(t.w)} <b>${t.share.toFixed(0)}%</b></div>`).join("") : "—"}</td></tr>`;
+      `<td>${w.last.chars} · ${w.last.nWorks}</td>` +
+      `<td>${w.newChars == null ? "—" : w.newChars ? `+${w.newChars}` : "0"}</td>` +
+      `<td class="l top3">${w.top.length ? w.top.map((t, r) => `<div><span class="rk">${r + 1}</span>${esc(t.w)} <b>${t.share.toFixed(0)}%</b></div>`).join("") : "—"}</td></tr>`;
   }).join("");
-  $("#month-sub").textContent = "월간 순증 = 그 달 수집일에 잡힌 순증의 합(실제 증가, 카운터가 줄어든 캐릭터는 0) · 일평균은 24시간 기준으로 환산해 달마다 수집일 수가 달라도 비교 가능 · 전월 대비는 일평균 기준";
+  $("#month-sub").textContent = "한 주 = 월~일 (목요일이 속한 달 기준으로 'n월 m째주') · 주간 순증 = 그 주 수집일에 잡힌 순증의 합(카운터가 줄어든 캐릭터는 0) · 일평균은 24시간 기준 환산 · 전주 대비는 일평균 기준";
 }
 
 // ───────── 표 ─────────
@@ -546,7 +550,7 @@ function renderCharts() {
   drawWorks();
 }
 
-function render() { renderUpdated(); renderStats(); renderCharts(); renderMonthly(); renderDates(); renderTable(); }
+function render() { renderUpdated(); renderStats(); renderCharts(); renderWeekly(); renderDates(); renderTable(); }
 
 // ───────── 이벤트 ─────────
 function seg(id, fn) {
