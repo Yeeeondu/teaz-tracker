@@ -164,3 +164,4 @@ tr.total td { font-weight: 700; background: var(--bg); position: sticky; top: 37
 #month-table td.top3 div { font-size: 11px; line-height: 14px; color: var(--text-2); white-space: nowrap; }
 #month-table td.top3 b { font-weight: 600; color: var(--text); }
 #month-table td.top3 .rk { display: inline-block; width: 12px; color: var(--muted); }
+.month-panel .table-scroll { max-height: 520px; }
